@@ -31,6 +31,9 @@ without switching tools or rewriting its foundation.
 - **Sound that follows the scene** — Music, interface sounds and placed emitters
   inherit the transform of the node they hang from, mix through buses and fade
   with the distance to the camera.
+- **Saves and settings that survive** — Versioned documents and slots store
+  game data through a backend and migrate older values when a game changes its
+  format.
 - **Open and embeddable** — Apache 2.0 licensed, ready to be used on its own or
   integrated into your own projects.
 
@@ -52,6 +55,10 @@ without switching tools or rewriting its foundation.
 >
 > Input covers keyboard, mouse, touch and gamepad through named actions and
 > axes. Virtual joysticks and haptic feedback are still being built.
+>
+> Saves and settings are kept by the persistence module as versioned documents,
+> persisted in IndexedDB in the browser, or in memory for servers and tests. The
+> settings that connect audio and input to it are still being built.
 >
 > More information will be added as the engine progresses.
 
