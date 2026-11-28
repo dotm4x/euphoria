@@ -17,6 +17,15 @@ function isSettings(data: unknown): data is Settings {
   )
 }
 
+interface Mix {
+  readonly volume: number
+  readonly muted: boolean
+}
+
+function isMix(data: unknown): data is Mix {
+  return isSettings(data) && 'muted' in data && typeof data.muted === 'boolean'
+}
+
 function create(
   backend: MemoryPersistenceBackend,
   options: Partial<PersistenceDocumentOptions<Settings>> = {},
@@ -25,11 +34,86 @@ function create(
     key: 'settings',
     version: 1,
     initial: () => ({ volume: 1 }),
+    validate: isSettings,
     ...options,
   })
 }
 
 describe('PersistenceDocument', () => {
+  describe('safety', () => {
+    const stored = JSON.stringify({ version: 1, data: { volume: 0.5 } })
+
+    it('keeps the stored value when the data cannot be saved', async () => {
+      const backend = new MemoryPersistenceBackend([['settings', stored]])
+      const document = create(backend)
+      document.data.value = { volume: Number.NaN }
+
+      await expect(document.save()).rejects.toThrow('data.volume')
+      expect(document.error.value?.message).toContain("'settings' cannot be saved")
+      expect(backend.entries.get('settings')).toBe(stored)
+    })
+
+    it('does not save data that fails validation', async () => {
+      const backend = new MemoryPersistenceBackend([['settings', stored]])
+      const document = create(backend, {
+        validate: (data): data is Settings => isSettings(data) && data.volume <= 1,
+      })
+      document.data.value = { volume: 2 }
+
+      await expect(document.save()).rejects.toThrow('failed validation')
+      expect(backend.entries.get('settings')).toBe(stored)
+    })
+  })
+
+  describe('automatic validation', () => {
+    const options = {
+      key: 'settings',
+      version: 1,
+      initial: () => ({ volume: 1, muted: false }),
+    }
+
+    function stored(data: unknown): MemoryPersistenceBackend {
+      return new MemoryPersistenceBackend([['settings', JSON.stringify({ version: 1, data })]])
+    }
+
+    it('loads data shaped like the initial value and fills what is missing', async () => {
+      const document = new PersistenceDocument(stored({ volume: 0.5 }), options)
+
+      await expect(document.load()).resolves.toBe(true)
+      expect(document.data.value).toEqual({ volume: 0.5, muted: false })
+    })
+
+    it('rejects stored data of another shape', async () => {
+      const document = new PersistenceDocument(stored({ volume: 'loud' }), options)
+
+      await expect(document.load()).rejects.toThrow('data.volume should be a number')
+      expect(document.data.value).toEqual({ volume: 1, muted: false })
+    })
+
+    it('does not save data of another shape', async () => {
+      const backend = stored({ volume: 0.5, muted: true })
+      const before = backend.entries.get('settings')
+      const document = new PersistenceDocument(backend, options)
+      document.data.value = JSON.parse('{"volume":"loud","muted":false}') as {
+        volume: number
+        muted: boolean
+      }
+
+      await expect(document.save()).rejects.toThrow('cannot be saved')
+      expect(backend.entries.get('settings')).toBe(before)
+    })
+
+    it('leaves the whole check to a validator when there is one', async () => {
+      const document = new PersistenceDocument(stored({ volume: 0.5 }), {
+        ...options,
+        validate: (data: unknown): data is { volume: number; muted: boolean } => data !== null,
+      })
+
+      await document.load()
+      expect(document.data.value).toEqual({ volume: 0.5 })
+    })
+  })
+
   describe('construction', () => {
     it('starts with the initial value, idle and without error', () => {
       const document = create(new MemoryPersistenceBackend())
@@ -159,6 +243,7 @@ describe('PersistenceDocument', () => {
         key: 'settings',
         version: 3,
         initial: () => ({ volume: 1, muted: false }),
+        validate: isMix,
         migrations,
       })
 
@@ -175,6 +260,7 @@ describe('PersistenceDocument', () => {
         key: 'settings',
         version: 3,
         initial: () => ({ volume: 1, muted: false }),
+        validate: isMix,
         migrations: migrations.slice(1),
       })
 
@@ -205,7 +291,6 @@ describe('PersistenceDocument', () => {
         new MemoryPersistenceBackend([
           ['settings', JSON.stringify({ version: 1, data: { volume: 'loud' } })],
         ]),
-        { validate: isSettings },
       )
 
       await expect(document.load()).rejects.toThrow('failed validation')
@@ -217,7 +302,6 @@ describe('PersistenceDocument', () => {
         new MemoryPersistenceBackend([
           ['settings', JSON.stringify({ version: 1, data: { volume: 0.5 } })],
         ]),
-        { validate: isSettings },
       )
 
       await expect(document.load()).resolves.toBe(true)

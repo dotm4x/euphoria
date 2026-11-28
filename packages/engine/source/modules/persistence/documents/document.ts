@@ -3,7 +3,9 @@ import { Destroyable } from '#/core/primitives/destroyable.js'
 
 import { type PersistenceBackend } from '../backends/backend.js'
 
+import { assertPersistable, type PersistenceInitial } from './data.js'
 import { type PersistenceMigration } from './migration.js'
+import { conformToShape } from './shape.js'
 
 /** What a document is doing with its backend. */
 export enum PersistenceState {
@@ -21,16 +23,21 @@ export interface PersistenceDocumentOptions<TData> {
   readonly key: string
   /** Current version of the data, an integer of at least `1`. */
   readonly version: number
-  /** Creates the value used when nothing is stored. */
-  readonly initial: () => TData
+  /**
+   * Creates the value used when nothing is stored. Without a validator it is
+   * also the example stored data is checked and completed against, as
+   * {@link conformToShape} describes. It only accepts data JSON can keep.
+   */
+  readonly initial: PersistenceInitial<TData>
   /**
    * Upgrades for older stored versions. Their `from` versions must be unique,
    * consecutive and end at `version - 1`.
    */
   readonly migrations?: readonly PersistenceMigration[]
   /**
-   * Checks the data read from storage, after migrations. Without it the stored
-   * data is trusted to have the shape of `TData`.
+   * Replaces the automatic check, for rules an example cannot express, such as
+   * ranges, unions or the items of an array that starts empty. It runs after
+   * migrations when loading and before writing when saving.
    */
   readonly validate?: (data: unknown) => data is TData
 }
@@ -49,8 +56,10 @@ interface Envelope {
  *
  * Operations on one document run one at a time, in order. Saves requested
  * while another operation runs are merged into one that writes the latest
- * value. A value saved by a newer version of the game is never overwritten:
- * {@link save} rejects until {@link delete} discards it.
+ * value. Once a load finds a value saved by a newer version of the game,
+ * {@link save} rejects until {@link delete} discards it. Data that JSON cannot
+ * keep, or that fails the check, is never written. The check compares the data
+ * with the shape of the initial value unless a validator replaces it.
  *
  * Failures reject the returned promise and are also published in {@link error},
  * so a lost save cannot go unnoticed.
@@ -165,11 +174,7 @@ export class PersistenceDocument<TData> extends Destroyable {
           )
         }
 
-        await this._backend.set(
-          this.key,
-          JSON.stringify({ version: this.version, data: this.data.value }),
-          signal,
-        )
+        await this._backend.set(this.key, this.encode(this.data.value), signal)
       })
     })
     this._queuedSave = save
@@ -249,6 +254,39 @@ export class PersistenceDocument<TData> extends Destroyable {
     }
   }
 
+  private encode(data: TData): string {
+    try {
+      assertPersistable(data)
+    } catch (cause) {
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      throw new Error(`Document '${this.key}' cannot be saved: ${reason}`, { cause })
+    }
+
+    // Checking what a load would read guarantees that the saved value loads.
+    const text = JSON.stringify(data)
+    try {
+      this.check(JSON.parse(text))
+    } catch (cause) {
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      throw new Error(`Document '${this.key}' cannot be saved: ${reason}`, { cause })
+    }
+
+    return `{"version":${String(this.version)},"data":${text}}`
+  }
+
+  private check(data: unknown): TData {
+    if (this._validate === undefined) {
+      // The shape of the initial value is the only description of TData at runtime.
+      return conformToShape(this._initial(), data) as TData
+    }
+
+    if (!this._validate(data)) {
+      throw new Error('it failed validation.')
+    }
+
+    return data
+  }
+
   private decode(text: string): TData {
     let parsed: unknown
     try {
@@ -279,12 +317,12 @@ export class PersistenceDocument<TData> extends Destroyable {
       data = migration.migrate(data)
     }
 
-    if (this._validate !== undefined && !this._validate(data)) {
-      throw new Error(`Document '${this.key}' failed validation.`)
+    try {
+      return this.check(data)
+    } catch (cause) {
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      throw new Error(`Document '${this.key}' cannot be loaded: ${reason}`, { cause })
     }
-
-    // Without a validator the stored data is trusted, as the options document.
-    return data as TData
   }
 }
 

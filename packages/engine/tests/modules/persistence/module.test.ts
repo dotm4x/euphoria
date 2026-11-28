@@ -4,6 +4,16 @@ import { Game, MemoryPersistenceBackend, PersistenceModule } from '../../../sour
 
 class TestGame extends Game {}
 
+interface Counter {
+  readonly n: number
+}
+
+function isCounter(data: unknown): data is Counter {
+  return typeof data === 'object' && data !== null && 'n' in data && typeof data.n === 'number'
+}
+
+const counter = { version: 1, initial: (): Counter => ({ n: 1 }), validate: isCounter }
+
 function create(): { module: PersistenceModule; backend: MemoryPersistenceBackend } {
   const backend = new MemoryPersistenceBackend()
 
@@ -20,13 +30,8 @@ describe('PersistenceModule', () => {
 
   it('creates documents that save through its backend', async () => {
     const { module, backend } = create()
-    const settings = module.document({
-      key: 'settings',
-      version: 1,
-      initial: () => ({ volume: 1 }),
-    })
-    settings.data.value = { volume: 0.5 }
-    await module.flush()
+    const settings = module.document({ ...counter, key: 'settings' })
+    settings.data.value = { n: 2 }
     await settings.save()
 
     expect(backend.entries.has('settings')).toBe(true)
@@ -34,32 +39,29 @@ describe('PersistenceModule', () => {
 
   it('rejects a document key that is used or inside a collection', () => {
     const { module } = create()
-    const options = { version: 1, initial: () => ({}) }
-    module.document({ ...options, key: 'settings' })
-    module.collection({ ...options, prefix: 'saves' })
+    module.document({ ...counter, key: 'settings' })
+    module.collection({ ...counter, prefix: 'saves' })
 
-    expect(() => module.document({ ...options, key: 'settings' })).toThrow('already used')
-    expect(() => module.document({ ...options, key: 'saves/slot-1' })).toThrow('inside')
-    expect(() => module.document({ ...options, key: '' })).toThrow('must not be empty')
+    expect(() => module.document({ ...counter, key: 'settings' })).toThrow('already used')
+    expect(() => module.document({ ...counter, key: 'saves/slot-1' })).toThrow('inside')
+    expect(() => module.document({ ...counter, key: '' })).toThrow('must not be empty')
   })
 
   it('rejects collections that overlap documents or other collections', () => {
     const { module } = create()
-    const options = { version: 1, initial: () => ({}) }
-    module.document({ ...options, key: 'profiles/main' })
-    module.collection({ ...options, prefix: 'saves' })
+    module.document({ ...counter, key: 'profiles/main' })
+    module.collection({ ...counter, prefix: 'saves' })
 
-    expect(() => module.collection({ ...options, prefix: 'saves' })).toThrow('overlaps')
-    expect(() => module.collection({ ...options, prefix: 'saves/auto' })).toThrow('overlaps')
-    expect(() => module.collection({ ...options, prefix: 'profiles' })).toThrow('overlaps')
-    expect(() => module.collection({ ...options, prefix: 'savesX' })).not.toThrow()
+    expect(() => module.collection({ ...counter, prefix: 'saves' })).toThrow('overlaps')
+    expect(() => module.collection({ ...counter, prefix: 'saves/auto' })).toThrow('overlaps')
+    expect(() => module.collection({ ...counter, prefix: 'profiles' })).toThrow('overlaps')
+    expect(() => module.collection({ ...counter, prefix: 'savesX' })).not.toThrow()
   })
 
   it('waits for pending saves when flushed', async () => {
     const { module, backend } = create()
-    const options = { version: 1, initial: () => ({}) }
-    const first = module.document({ ...options, key: 'a' })
-    const slots = module.collection({ ...options, prefix: 'saves' })
+    const first = module.document({ ...counter, key: 'a' })
+    const slots = module.collection({ ...counter, prefix: 'saves' })
     const saving = [first.save(), slots.document('x').save()]
 
     await module.flush()
@@ -69,15 +71,14 @@ describe('PersistenceModule', () => {
 
   it('destroys its backend, documents and collections', () => {
     const { module, backend } = create()
-    const options = { version: 1, initial: () => ({}) }
-    const document = module.document({ ...options, key: 'a' })
-    const slot = module.collection({ ...options, prefix: 'saves' }).document('x')
+    const document = module.document({ ...counter, key: 'a' })
+    const slot = module.collection({ ...counter, prefix: 'saves' }).document('x')
     module.destroy()
 
     expect(backend.destroyed).toBe(true)
     expect(document.destroyed).toBe(true)
     expect(slot.destroyed).toBe(true)
-    expect(() => module.document({ ...options, key: 'b' })).toThrow('destroyed')
+    expect(() => module.document({ ...counter, key: 'b' })).toThrow('destroyed')
   })
 
   it('refuses to be destroyed while the game runs it', () => {
@@ -96,7 +97,7 @@ describe('PersistenceModule', () => {
   it('keeps its documents across stopping and restarting the game', async () => {
     const { module, backend } = create()
     const game = new TestGame([module])
-    const document = module.document({ key: 'a', version: 1, initial: () => ({ n: 1 }) })
+    const document = module.document({ ...counter, key: 'a' })
     game.start()
     document.data.value = { n: 2 }
     await document.save()

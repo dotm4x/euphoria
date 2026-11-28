@@ -98,7 +98,13 @@ describe('IndexedDbPersistenceBackend', () => {
 
   it('stores a persistence document across backends', async () => {
     const factory = new IDBFactory()
-    const options = { key: 'settings', version: 1, initial: () => ({ volume: 1 }) }
+    const options = {
+      key: 'settings',
+      version: 1,
+      initial: () => ({ volume: 1 }),
+      validate: (data: unknown): data is { volume: number } =>
+        typeof data === 'object' && data !== null && 'volume' in data,
+    }
     const first = create(factory)
     const saved = new PersistenceDocument(first, options)
     saved.data.value = { volume: 0.4 }

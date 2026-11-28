@@ -10,6 +10,10 @@ interface Slot {
   readonly level: number
 }
 
+function isSlot(data: unknown): data is Slot {
+  return typeof data === 'object' && data !== null && 'level' in data
+}
+
 function create(
   backend: MemoryPersistenceBackend,
   options: Partial<PersistenceCollectionOptions<Slot>> = {},
@@ -18,6 +22,7 @@ function create(
     prefix: 'saves',
     version: 1,
     initial: () => ({ level: 1 }),
+    validate: isSlot,
     ...options,
   })
 }
